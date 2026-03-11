@@ -235,7 +235,8 @@ impl ComputeServer for HipServer {
     }
 
     fn start_profile(&mut self, stream_id: StreamId) -> ProfilingToken {
-        if let Err(err) = cubecl_common::future::block_on(self.sync(stream_id)) {
+        let timeout = std::time::Duration::from_secs(2);
+        if let Err(err) = self.sync_with_timeout(stream_id, timeout) {
             self.ctx.timestamps.error(err.into())
         }
 
@@ -247,7 +248,8 @@ impl ComputeServer for HipServer {
         stream_id: StreamId,
         token: ProfilingToken,
     ) -> Result<ProfileDuration, ProfileError> {
-        if let Err(err) = cubecl_common::future::block_on(self.sync(stream_id)) {
+        let timeout = std::time::Duration::from_secs(2);
+        if let Err(err) = self.sync_with_timeout(stream_id, timeout) {
             self.ctx.timestamps.error(err.into())
         }
         self.ctx.timestamps.stop(token)
@@ -317,6 +319,16 @@ impl HipServer {
             ),
             utilities: Arc::new(utilities),
         }
+    }
+
+    fn sync_with_timeout(
+        &mut self,
+        stream_id: StreamId,
+        timeout: std::time::Duration,
+    ) -> Result<(), ExecutionError> {
+        let mut command = self.command_no_inputs(stream_id);
+        let fence = Fence::new(command.streams.current().sys);
+        fence.wait_sync_with_timeout(timeout)
     }
 
     fn command_no_inputs(&mut self, stream_id: StreamId) -> Command<'_> {

@@ -61,6 +61,47 @@ impl Fence {
         }
     }
 
+    /// Wait for the [Fence] to be reached with a timeout, using polling instead of blocking sync.
+    ///
+    /// Returns `Err` if the timeout is exceeded or if `hipEventQuery` fails.
+    /// On timeout, the event is intentionally leaked (not destroyed) since the kernel may still
+    /// be running on the GPU.
+    pub fn wait_sync_with_timeout(self, timeout: std::time::Duration) -> Result<(), ExecutionError> {
+        let deadline = std::time::Instant::now() + timeout;
+        unsafe {
+            loop {
+                let status = cubecl_hip_sys::hipEventQuery(self.event);
+                if status == HIP_SUCCESS {
+                    let status = cubecl_hip_sys::hipEventDestroy(self.event);
+                    if status != HIP_SUCCESS {
+                        return Err(ExecutionError::Generic {
+                            reason: format!("Should destroy the stream event: {status}"),
+                            backtrace: BackTrace::capture(),
+                        });
+                    }
+                    return Ok(());
+                }
+                if status != cubecl_hip_sys::hipError_t_hipErrorNotReady {
+                    let _ = cubecl_hip_sys::hipEventDestroy(self.event);
+                    return Err(ExecutionError::Generic {
+                        reason: format!("hipEventQuery failed: {status}"),
+                        backtrace: BackTrace::capture(),
+                    });
+                }
+                if std::time::Instant::now() > deadline {
+                    // Don't destroy the event — the kernel is still running on the GPU.
+                    // Fence has no Drop impl, so we just skip hipEventDestroy and leak
+                    // the event. Cleanup happens on process exit.
+                    return Err(ExecutionError::Generic {
+                        reason: "Autotune kernel timed out".to_string(),
+                        backtrace: BackTrace::capture(),
+                    });
+                }
+                std::thread::yield_now();
+            }
+        }
+    }
+
     /// Wait for the [Fence] to be reached, ensuring that all previous tasks enqueued to the
     /// [stream](hipStream_t) are completed.
     pub fn wait_sync(self) -> Result<(), ExecutionError> {
