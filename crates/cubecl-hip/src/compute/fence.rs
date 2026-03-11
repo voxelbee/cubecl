@@ -104,15 +104,24 @@ impl Fence {
 
     /// Wait for the [Fence] to be reached, ensuring that all previous tasks enqueued to the
     /// [stream](hipStream_t) are completed.
+    ///
+    /// Uses `hipEventQuery` polling instead of `hipEventSynchronize` to avoid
+    /// indefinite blocking on WSL2/ROCm where `hipEventSynchronize` can hang.
     pub fn wait_sync(self) -> Result<(), ExecutionError> {
         unsafe {
-            let status = cubecl_hip_sys::hipEventSynchronize(self.event);
-
-            if status != HIP_SUCCESS {
-                return Err(ExecutionError::Generic {
-                    reason: format!("Should successfully wait for stream event: {status}"),
-                    backtrace: BackTrace::capture(),
-                });
+            loop {
+                let status = cubecl_hip_sys::hipEventQuery(self.event);
+                if status == HIP_SUCCESS {
+                    break;
+                }
+                if status != cubecl_hip_sys::hipError_t_hipErrorNotReady {
+                    let _ = cubecl_hip_sys::hipEventDestroy(self.event);
+                    return Err(ExecutionError::Generic {
+                        reason: format!("hipEventQuery failed: {status}"),
+                        backtrace: BackTrace::capture(),
+                    });
+                }
+                std::thread::yield_now();
             }
             let status = cubecl_hip_sys::hipEventDestroy(self.event);
 
